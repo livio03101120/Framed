@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#08090b">
+<title>FRAME — Camera</title>
+<style>
+:root{color-scheme:dark;--bg:#08090b;--panel:#15171b;--muted:#9ba0a8;--yellow:#ffd52a}
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;background:var(--bg);color:#fff;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display",sans-serif;overflow:hidden}
+.app{height:100dvh;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 16px env(safe-area-inset-bottom);gap:12px}
+header{height:48px;display:flex;align-items:center;justify-content:space-between;flex:none}
+.brand{font-size:21px;font-weight:800;letter-spacing:3px}.live{font-size:10px;letter-spacing:1.5px;color:#aab0b8;border:1px solid #343840;border-radius:20px;padding:7px 10px}
+.stage{position:relative;flex:1;min-height:0;border-radius:22px;overflow:hidden;background:#17191e;display:grid;place-items:center}
+video{width:100%;height:100%;object-fit:cover}
+.placeholder{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;color:#aeb3bb;text-align:center;padding:30px}
+.placeholder .cam{font-size:42px}
+#guide{position:absolute;width:44%;height:34%;border:2px solid var(--yellow);border-radius:8px;left:28%;top:33%;box-shadow:0 0 0 9999px rgba(0,0,0,.06);pointer-events:none;transition:left .7s ease,top .7s ease,width .5s ease,height .5s ease}
+#guide:after{content:"";position:absolute;left:50%;top:50%;width:7px;height:7px;border-radius:50%;background:var(--yellow);transform:translate(-50%,-50%)}
+#cross{position:absolute;inset:0;pointer-events:none;background:linear-gradient(to right,transparent 33.1%,#ffffff25 33.3%,transparent 33.5%,transparent 66.4%,#ffffff25 66.6%,transparent 66.8%),linear-gradient(to bottom,transparent 33.1%,#ffffff25 33.3%,transparent 33.5%,transparent 66.4%,#ffffff25 66.6%,transparent 66.8%)}
+.status{position:absolute;bottom:14px;left:12px;right:12px;text-align:center;font-size:12px;color:#fff;text-shadow:0 1px 5px #000}
+.controls{flex:none;padding:4px 2px 8px;display:flex;flex-direction:column;gap:16px}
+.zoom{display:flex;justify-content:center;gap:10px}
+.zoom button,.small{border:0;background:#202329;color:#fff;border-radius:30px;padding:9px 15px;font-size:13px}
+.zoom button.active{background:#373018;color:var(--yellow);font-weight:700}
+.bottom{display:flex;align-items:center;justify-content:space-between;padding:0 12px}
+.thumb{width:48px;height:48px;border-radius:10px;background:#1c1f24;display:grid;place-items:center;color:#aeb3bb;border:1px solid #343840;overflow:hidden}
+.shutter{width:76px;height:76px;border-radius:50%;background:#fff;border:5px solid #aaa;box-shadow:0 0 0 3px #fff inset;display:grid;place-items:center}
+.shutter:after{content:"";width:58px;height:58px;border-radius:50%;background:#fff}
+.tools{width:48px;display:flex;justify-content:flex-end}
+button{cursor:pointer}button:active{transform:scale(.97)}
+.hint{text-align:center;color:#9298a1;font-size:11px;line-height:1.4}
+#toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 115px);transform:translateX(-50%);background:#262a31;padding:10px 14px;border-radius:20px;font-size:12px;opacity:0;transition:opacity .2s;pointer-events:none;white-space:nowrap}
+#toast.show{opacity:1}
+#fileInput{display:none}
+</style>
+</head>
+<body>
+<div class="app">
+<header><div class="brand">FRAME</div><div class="live">● &nbsp; CAMERA</div></header>
+<main class="stage" id="stage">
+<video id="video" autoplay playsinline muted></video>
+<div class="placeholder" id="placeholder"><div class="cam">◎</div><strong>Ton regard, mieux cadré.</strong><span>Autorise l’accès à la caméra pour commencer.</span><button class="small" id="start">Activer la caméra</button></div>
+<div id="cross"></div><div id="guide"></div>
+<div class="status" id="status">Cadre de composition • analyse visuelle simple</div>
+</main>
+<section class="controls">
+<div class="zoom"><button data-z="1" class="active">1×</button><button data-z="1.5">1,5×</button><button data-z="2">2×</button></div>
+<div class="bottom">
+<button class="thumb" id="last" aria-label="Dernière photo">▧</button>
+<button class="shutter" id="shot" aria-label="Prendre une photo"></button>
+<button class="tools" id="switch" aria-label="Changer de caméra">↻</button>
+</div>
+<div class="hint">Le cadre jaune suggère une zone de composition.<br>La photo reste naturelle, sans filtre ni retouche IA.</div>
+</section>
+</div>
+<div id="toast"></div><canvas id="canvas" hidden></canvas>
+<script>
+const video=document.querySelector('#video'), start=document.querySelector('#start'), placeholder=document.querySelector('#placeholder');
+const guide=document.querySelector('#guide'), statusEl=document.querySelector('#status'), canvas=document.querySelector('#canvas');
+let stream=null, facing='environment', zoom=1, timer=null, lastUrl=null;
+function toast(t){const e=document.querySelector('#toast');e.textContent=t;e.classList.add('show');setTimeout(()=>e.classList.remove('show'),2300)}
+async function launch(){
+ try{
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:facing},width:{ideal:3840},height:{ideal:2160}}});
+  video.srcObject=stream;await video.play();placeholder.style.display='none';
+  const track=stream.getVideoTracks()[0], caps=track.getCapabilities?.();
+  if(caps?.zoom){zoom=Math.max(caps.zoom.min,Math.min(1,caps.zoom.max));await track.applyConstraints({advanced:[{zoom}]});}
+  statusEl.textContent='Recherche du meilleur équilibre visuel…';
+  clearInterval(timer);timer=setInterval(analyse,1100);
+ }catch(e){toast('Caméra indisponible : vérifie les autorisations Safari.');}
+}
+start.addEventListener('click',launch);
+document.querySelector('#switch').addEventListener('click',()=>{facing=facing==='environment'?'user':'environment';launch()});
+document.querySelectorAll('[data-z]').forEach(b=>b.addEventListener('click',async()=>{
+ zoom=Number(b.dataset.z);document.querySelectorAll('[data-z]').forEach(x=>x.classList.toggle('active',x===b));
+ const track=stream?.getVideoTracks()[0],caps=track?.getCapabilities?.();
+ try{if(caps?.zoom)await track.applyConstraints({advanced:[{zoom:Math.min(zoom,caps.zoom.max)}]});else video.style.transform=`scale(${zoom})`;}catch{}
+}));
+function analyse(){
+ if(video.readyState<2||!video.videoWidth)return;
+ const w=96,h=64;canvas.width=w;canvas.height=h;const c=canvas.getContext('2d',{willReadFrequently:true});c.drawImage(video,0,0,w,h);
+ const d=c.getImageData(0,0,w,h).data;let sx=0,sy=0,sw=0;
+ // Heuristic: locate a visually detailed area from local luminance contrast.
+ for(let y=2;y<h-2;y+=2)for(let x=2;x<w-2;x+=2){
+  const i=(y*w+x)*4, l=.2126*d[i]+.7152*d[i+1]+.0722*d[i+2];
+  const ir=(y*w+x+1)*4, id=((y+1)*w+x)*4;
+  const lr=.2126*d[ir]+.7152*d[ir+1]+.0722*d[ir+2], ld=.2126*d[id]+.7152*d[id+1]+.0722*d[id+2];
+  const weight=Math.abs(l-lr)+Math.abs(l-ld);
+  sx+=x*weight;sy+=y*weight;sw+=weight;
+ }
+ if(!sw)return;
+ const nx=sx/sw/w,ny=sy/sw/h;
+ // Keep the guide within a comfortable central area; avoid pretending this is semantic AI.
+ const left=Math.max(12,Math.min(44,Math.round((nx-.22)*100)));
+ const top=Math.max(18,Math.min(48,Math.round((ny-.17)*100)));
+ guide.style.left=left+'%';guide.style.top=top+'%';
+ statusEl.textContent='Cadre indicatif • ajuste ton zoom et ton angle';
+}
+document.querySelector('#shot').addEventListener('click',async()=>{
+ if(!stream||video.readyState<2){toast('Active d’abord la caméra.');return;}
+ const w=video.videoWidth,h=video.videoHeight;canvas.width=w;canvas.height=h;
+ const ctx=canvas.getContext('2d');ctx.drawImage(video,0,0,w,h);
+ canvas.toBlob(async blob=>{
+  if(!blob){toast('Impossible de créer la photo.');return;}
+  const file=new File([blob],`FRAME-${new Date().toISOString().replace(/[:.]/g,'-')}.jpg`,{type:'image/jpeg'});
+  if(lastUrl)URL.revokeObjectURL(lastUrl);lastUrl=URL.createObjectURL(blob);
+  document.querySelector('#last').innerHTML='▧';document.querySelector('#last').style.backgroundImage=`url(${lastUrl})`;document.querySelector('#last').style.backgroundSize='cover';
+  try{
+   if(navigator.canShare?.({files:[file]})){await navigator.share({files:[file],title:'Photo FRAME'});toast('Choisis « Enregistrer l’image » dans le partage iOS.');}
+   else{const a=document.createElement('a');a.href=lastUrl;a.download=file.name;a.click();toast('Photo prête à enregistrer dans Photos.');}
+  }catch(e){if(e.name!=='AbortError')toast('Photo prise. Utilise le partage pour l’enregistrer.');}
+ },'image/jpeg',.98);
+});
+document.querySelector('#last').addEventListener('click',()=>{if(lastUrl){const a=document.createElement('a');a.href=lastUrl;a.download='FRAME-photo.jpg';a.click();}else toast('Ta première photo apparaîtra ici.');});
+</script>
+</body></html>
